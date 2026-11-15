@@ -350,6 +350,20 @@ AI-powered personal fitness intelligence system. Backend built with Node.js/Expr
 
 ---
 
+## Repository & Deployment
+
+### Git & GitHub Repository Setup
+- **Status:** ✅ COMPLETED
+- **Remote Repository:** `https://github.com/AishikDalui/MakeMeFitterBE.git`
+- **Branch:** `main`
+- **Summary:**
+  - Initialized Git repository with `main` branch.
+  - Crafted comprehensive, production-ready `README.md` covering architecture, setup, all 16 endpoints, WebSocket protocol, and test guides.
+  - Configured clean `.gitignore` and `.env.example`.
+  - Pushed all 81 project files (17,574 insertions) to `origin/main`.
+
+---
+
 ## Notes / Decisions
 - Backend only — no frontend work
 - After each ticket: full E2E testing, then wait for user instruction
