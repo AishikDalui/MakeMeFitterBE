@@ -362,6 +362,26 @@ AI-powered personal fitness intelligence system. Backend built with Node.js/Expr
   - Configured clean `.gitignore` and `.env.example`.
   - Pushed all 81 project files (17,574 insertions) to `origin/main`.
 
+### Security Audit & Hardening (All 17 Findings Resolved)
+- **Status:** ✅ COMPLETED
+- **Critical Fixes:**
+  - **C1 (OAuth Verification):** Replaced insecure `jwt.decode()` + JSON fallback in `oauthService.js` with cryptographic verification (`google-auth-library` for Google, Apple JWKS + Node native `crypto.createPublicKey` for Apple).
+  - **C2 (JWT Secrets):** Added startup `validateSecret()` in `src/config/index.js` (fail-fast in production on weak/missing secrets) and generated 512-bit random secrets in `.env`.
+- **High Fixes:**
+  - **H1 (Account Deletion):** Added `confirmPhrase: "DELETE MY ACCOUNT"` + `confirmPassword` verification on `DELETE /api/v1/auth/account`.
+  - **H2 (CORS):** Restricted Express and Socket.io CORS to whitelisted `CORS_ORIGINS` in production.
+  - **H3 (Auth Rate Limiting):** Added dedicated per-endpoint rate limiters for login, signup, refresh/OAuth, password change, and account deletion.
+  - **H4 (WebSocket Room Auth):** Verified `workout_sessions.user_id` ownership in PostgreSQL before allowing `workout:join`.
+  - **H5 (Password Max Length):** Capped password inputs at 128 characters to prevent bcrypt CPU DoS.
+- **Medium & Low Fixes:**
+  - **M1:** Added 5-attempt login lockout (`checkLoginLockout`, `recordFailedLogin`, `clearFailedLogins`).
+  - **M2:** Scheduled daily BullMQ token cleanup cron (`scheduleTokenCleanupCron`).
+  - **M3:** Added refresh token reuse detection (`detectReuse`) revoking all user tokens on theft.
+  - **M4/M6:** Added max length/bounds on workout `notes`, `sets` array (max 100), `weightKg`, `reps`, and reduced Express JSON limit to `1mb`.
+  - **M5:** Sanitized production error responses in `error.middleware.js`.
+  - **L1–L4:** Configured Helmet HSTS/CSP, explicit DB pool limits, Redis password auth support, and `X-Request-ID` audit middleware.
+- **Verification:** **164/164 tests passing across all 15 test suites**.
+
 ---
 
 ## Notes / Decisions

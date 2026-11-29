@@ -21,6 +21,14 @@ function getWeeklyReportQueue() {
  * Worker processor for weekly report generation
  */
 async function processWeeklyReportJob(job) {
+  // M2 FIX: Handle token cleanup jobs
+  if (job.data.isTokenCleanup) {
+    const { RefreshTokenModel } = require('../models/user.model');
+    const deletedCount = await RefreshTokenModel.cleanupExpired();
+    console.log(`[TOKEN CLEANUP] Cleaned up ${deletedCount} expired/revoked refresh tokens.`);
+    return { deletedCount };
+  }
+
   const { userId, weekStartDate } = job.data;
   if (!userId) {
     throw new Error('User ID is required to generate weekly report');
@@ -134,12 +142,30 @@ async function closeWeeklyReportQueue() {
   }
 }
 
+/**
+ * M2 FIX: Schedule daily refresh token cleanup via BullMQ repeatable job
+ */
+async function scheduleTokenCleanupCron() {
+  const queue = getWeeklyReportQueue();
+  await queue.add(
+    'daily-token-cleanup',
+    { isTokenCleanup: true },
+    {
+      repeat: {
+        pattern: '0 3 * * *', // Every day at 3:00 AM
+      },
+      removeOnComplete: true,
+    }
+  );
+}
+
 module.exports = {
   QUEUE_NAME,
   getWeeklyReportQueue,
   initWeeklyReportWorker,
   addWeeklyReportJob,
   scheduleSundayReportsCron,
+  scheduleTokenCleanupCron,
   dispatchReportsForAllActiveUsers,
   processWeeklyReportJob,
   closeWeeklyReportQueue,

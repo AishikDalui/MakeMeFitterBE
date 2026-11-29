@@ -4,6 +4,11 @@ const crypto = require('crypto');
 
 const SALT_ROUNDS = 12;
 
+// M1 FIX: In-memory login attempt tracker (use Redis in clustered production)
+const loginAttempts = new Map();
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
+
 class UserModel {
   /**
    * Create a new user
@@ -161,6 +166,64 @@ class UserModel {
   static async verifyPassword(plainPassword, passwordHash) {
     return bcrypt.compare(plainPassword, passwordHash);
   }
+
+  // ============================================
+  // M1 FIX: Login attempt tracking & lockout
+  // ============================================
+
+  /**
+   * Check if an email is currently locked out from login attempts
+   */
+  static async checkLoginLockout(email) {
+    const key = email.toLowerCase();
+    const record = loginAttempts.get(key);
+
+    if (!record) {
+      return { isLocked: false };
+    }
+
+    // Check if lockout has expired
+    if (record.lockedUntil && Date.now() < record.lockedUntil) {
+      const remainingMs = record.lockedUntil - Date.now();
+      return {
+        isLocked: true,
+        remainingMinutes: Math.ceil(remainingMs / 60000),
+      };
+    }
+
+    // Lockout expired — clear record
+    if (record.lockedUntil && Date.now() >= record.lockedUntil) {
+      loginAttempts.delete(key);
+    }
+
+    return { isLocked: false };
+  }
+
+  /**
+   * Record a failed login attempt
+   */
+  static async recordFailedLogin(email) {
+    const key = email.toLowerCase();
+    const record = loginAttempts.get(key) || { attempts: 0, lockedUntil: null };
+
+    record.attempts += 1;
+    record.lastAttempt = Date.now();
+
+    // Lock after MAX_LOGIN_ATTEMPTS consecutive failures
+    if (record.attempts >= MAX_LOGIN_ATTEMPTS) {
+      record.lockedUntil = Date.now() + LOCKOUT_DURATION_MS;
+      console.warn(`[SECURITY] Account locked for ${email} after ${record.attempts} failed attempts.`);
+    }
+
+    loginAttempts.set(key, record);
+  }
+
+  /**
+   * Clear failed login attempts on successful login
+   */
+  static async clearFailedLogins(email) {
+    loginAttempts.delete(email.toLowerCase());
+  }
 }
 
 class RefreshTokenModel {
@@ -202,6 +265,23 @@ class RefreshTokenModel {
   }
 
   /**
+   * M3 FIX: Detect refresh token reuse (token that was already rotated/revoked)
+   * If a revoked token is presented, it means the token was stolen and used by both
+   * the legitimate user and the attacker.
+   */
+  static async detectReuse(token) {
+    const tokenHash = this.hashToken(token);
+    const result = await db.query(
+      `SELECT rt.id, rt.user_id, rt.revoked, rt.replaced_by
+       FROM refresh_tokens rt
+       WHERE rt.token_hash = $1
+         AND rt.revoked = TRUE`,
+      [tokenHash]
+    );
+    return result.rows[0] || null;
+  }
+
+  /**
    * Revoke a specific refresh token (for rotation)
    */
   static async revoke(tokenId, replacedById) {
@@ -222,12 +302,13 @@ class RefreshTokenModel {
   }
 
   /**
-   * Cleanup expired tokens (maintenance)
+   * M2 FIX: Cleanup expired and revoked tokens (called by scheduled job)
    */
   static async cleanupExpired() {
-    await db.query(
-      `DELETE FROM refresh_tokens WHERE expires_at < NOW() OR revoked = TRUE`
+    const result = await db.query(
+      `DELETE FROM refresh_tokens WHERE expires_at < NOW() OR (revoked = TRUE AND created_at < NOW() - INTERVAL '7 days')`
     );
+    return result.rowCount;
   }
 }
 

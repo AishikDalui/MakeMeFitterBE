@@ -28,14 +28,18 @@ const createWorkoutValidation = [
     .optional({ nullable: true })
     .isInt({ min: 1, max: 10 })
     .withMessage('sessionRpe must be an integer between 1 and 10'),
+  // M4 FIX: Limit notes text field length
   body('notes')
     .optional({ nullable: true })
     .isString()
     .withMessage('notes must be a string')
+    .isLength({ max: 5000 })
+    .withMessage('notes cannot exceed 5000 characters')
     .trim(),
+  // M6 FIX: Limit sets array size to prevent abuse
   body('sets')
-    .isArray({ min: 1 })
-    .withMessage('sets must be a non-empty array'),
+    .isArray({ min: 1, max: 100 })
+    .withMessage('sets must be a non-empty array with at most 100 items'),
   body('sets.*.exerciseId')
     .custom((val, { req, path }) => {
       const index = path.match(/\d+/)[0];
@@ -48,12 +52,13 @@ const createWorkoutValidation = [
     }),
   body('sets.*.weightKg')
     .optional()
-    .isFloat({ min: 0 })
-    .withMessage('weightKg must be a non-negative number'),
+    // M4 FIX: Add reasonable max weight (prevent absurd values)
+    .isFloat({ min: 0, max: 2000 })
+    .withMessage('weightKg must be a number between 0 and 2000'),
   body('sets.*.reps')
     .optional()
-    .isInt({ min: 0 })
-    .withMessage('reps must be a non-negative integer'),
+    .isInt({ min: 0, max: 500 })
+    .withMessage('reps must be an integer between 0 and 500'),
   body('sets.*.rpe')
     .optional({ nullable: true })
     .isFloat({ min: 1, max: 10 })

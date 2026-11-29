@@ -1,9 +1,15 @@
 const request = require('supertest');
+const jwt = require('jsonwebtoken');
 const app = require('../src/app');
 const db = require('../src/config/database');
 
 const testEmail = 'oauth.tester@makemefitter.com';
 const localEmail = 'local.linking@makemefitter.com';
+
+// Helper to create a valid JWT-formatted token for test mode
+function makeMockJwt(payload) {
+  return jwt.sign(payload, 'test-oauth-signing-key', { expiresIn: '1h' });
+}
 
 beforeAll(async () => {
   await db.query(
@@ -33,11 +39,11 @@ afterAll(async () => {
 describe('OAuth2 Social Auth & Account Security API (BE-601)', () => {
   describe('POST /api/v1/auth/oauth/google', () => {
     it('should create new user via Google token and return token pair', async () => {
-      const mockGoogleToken = JSON.stringify({
+      const mockGoogleToken = makeMockJwt({
         sub: 'google-sub-12345',
         email: testEmail,
-        firstName: 'Larry',
-        lastName: 'Wheels',
+        given_name: 'Larry',
+        family_name: 'Wheels',
       });
 
       const res = await request(app)
@@ -53,7 +59,7 @@ describe('OAuth2 Social Auth & Account Security API (BE-601)', () => {
     });
 
     it('should login existing Google user on subsequent calls without duplicating', async () => {
-      const mockGoogleToken = JSON.stringify({
+      const mockGoogleToken = makeMockJwt({
         sub: 'google-sub-12345',
         email: testEmail,
       });
@@ -68,7 +74,7 @@ describe('OAuth2 Social Auth & Account Security API (BE-601)', () => {
     });
 
     it('should link OAuth credentials to existing local account with same email', async () => {
-      const mockGoogleToken = JSON.stringify({
+      const mockGoogleToken = makeMockJwt({
         sub: 'google-sub-linked-999',
         email: localEmail,
       });
@@ -80,6 +86,20 @@ describe('OAuth2 Social Auth & Account Security API (BE-601)', () => {
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body.data.user.email).toBe(localEmail);
+    });
+
+    it('should reject raw JSON string tokens (C1 security fix)', async () => {
+      const rawJsonToken = JSON.stringify({
+        sub: 'fake-sub',
+        email: 'victim@makemefitter.com',
+      });
+
+      const res = await request(app)
+        .post('/api/v1/auth/oauth/google')
+        .send({ idToken: rawJsonToken });
+
+      expect(res.status).not.toBe(200);
+      expect(res.body.success).toBe(false);
     });
 
     it('should reject request missing idToken', async () => {
@@ -95,7 +115,7 @@ describe('OAuth2 Social Auth & Account Security API (BE-601)', () => {
   describe('POST /api/v1/auth/oauth/apple', () => {
     it('should create user via Apple identity token', async () => {
       const appleEmail = 'apple.user@makemefitter.com';
-      const mockAppleToken = JSON.stringify({
+      const mockAppleToken = makeMockJwt({
         sub: 'apple-sub-67890',
         email: appleEmail,
       });
@@ -169,10 +189,37 @@ describe('OAuth2 Social Auth & Account Security API (BE-601)', () => {
       expect(loginRes.status).toBe(200);
     });
 
-    it('should delete user account permanently (GDPR)', async () => {
+    it('should reject account deletion without confirmation phrase (H1 security fix)', async () => {
       const res = await request(app)
         .delete('/api/v1/auth/account')
-        .set('Authorization', `Bearer ${userToken}`);
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ confirmPassword: 'BrandNewPassword123' });
+
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+    });
+
+    it('should reject account deletion with wrong password (H1 security fix)', async () => {
+      const res = await request(app)
+        .delete('/api/v1/auth/account')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({
+          confirmPhrase: 'DELETE MY ACCOUNT',
+          confirmPassword: 'WrongPassword123',
+        });
+
+      expect(res.status).toBe(401);
+      expect(res.body.success).toBe(false);
+    });
+
+    it('should delete user account permanently (GDPR) with valid confirmation', async () => {
+      const res = await request(app)
+        .delete('/api/v1/auth/account')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({
+          confirmPhrase: 'DELETE MY ACCOUNT',
+          confirmPassword: 'BrandNewPassword123',
+        });
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);

@@ -8,6 +8,10 @@ const { initWorkoutSocket } = require('../src/sockets/workoutSocket');
 let server;
 let serverPort;
 let validToken;
+let otherUserToken;
+let userId;
+let testSessionId;
+
 const testUser = {
   email: 'socket.tester@makemefitter.com',
   password: 'Password123',
@@ -15,11 +19,32 @@ const testUser = {
   lastName: 'Greene',
 };
 
+const otherUser = {
+  email: 'socket.attacker@makemefitter.com',
+  password: 'Password123',
+  firstName: 'Attacker',
+  lastName: 'User',
+};
+
 beforeAll(async () => {
   // Clean up
-  await db.query('DELETE FROM users WHERE LOWER(email) = $1', [testUser.email]);
+  await db.query('DELETE FROM users WHERE LOWER(email) IN ($1, $2)', [testUser.email, otherUser.email]);
+
   const res = await request(app).post('/api/v1/auth/signup').send(testUser);
   validToken = res.body.data.accessToken;
+  userId = res.body.data.user.id;
+
+  const otherRes = await request(app).post('/api/v1/auth/signup').send(otherUser);
+  otherUserToken = otherRes.body.data.accessToken;
+
+  // Create a real workout session owned by testUser in DB (required by H4 room ownership check)
+  const sessionRes = await db.query(
+    `INSERT INTO workout_sessions (user_id, name, started_at)
+     VALUES ($1, $2, NOW())
+     RETURNING id`,
+    [userId, 'WebSocket Test Session']
+  );
+  testSessionId = sessionRes.rows[0].id;
 
   // Start test HTTP server with Socket.io attached
   server = http.createServer(app);
@@ -34,7 +59,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await db.query('DELETE FROM users WHERE LOWER(email) = $1', [testUser.email]);
+  await db.query('DELETE FROM users WHERE LOWER(email) IN ($1, $2)', [testUser.email, otherUser.email]);
   await db.pool.end();
   await new Promise((resolve) => server.close(resolve));
 });
@@ -68,66 +93,69 @@ describe('Real-time Live Workout Sync via WebSockets (BE-602)', () => {
     });
   });
 
-  it('should join workout room and receive workout:joined confirmation', (done) => {
+  it('should reject joining another user\'s workout room (H4 security fix)', (done) => {
+    clientSocket = ioClient(`http://localhost:${serverPort}`, {
+      auth: { token: otherUserToken },
+    });
+
+    clientSocket.on('connect', () => {
+      clientSocket.emit('workout:join', { sessionId: testSessionId });
+    });
+
+    clientSocket.on('error', (err) => {
+      expect(err.code).toBe('UNAUTHORIZED_SESSION');
+      done();
+    });
+  });
+
+  it('should join own workout room and receive workout:joined confirmation', (done) => {
     clientSocket = ioClient(`http://localhost:${serverPort}`, {
       auth: { token: validToken },
     });
 
-    const sessionId = 'session-uuid-123';
-
     clientSocket.on('connect', () => {
-      clientSocket.emit('workout:join', { sessionId });
+      clientSocket.emit('workout:join', { sessionId: testSessionId });
     });
 
     clientSocket.on('workout:joined', (data) => {
-      expect(data.sessionId).toBe(sessionId);
+      expect(data.sessionId).toBe(testSessionId);
       expect(data.timestamp).toBeDefined();
       done();
     });
   });
 
   it('should broadcast set:broadcast with deterministic 1RM and volume to room members', (done) => {
-    const sessionId = 'session-broadcast-456';
-
-    // Client 1
     clientSocket = ioClient(`http://localhost:${serverPort}`, {
       auth: { token: validToken },
     });
-
-    // Client 2
     clientSocket2 = ioClient(`http://localhost:${serverPort}`, {
       auth: { token: validToken },
     });
 
-    let connectedCount = 0;
-    const onConnect = () => {
-      connectedCount++;
-      if (connectedCount === 2) {
-        clientSocket.emit('workout:join', { sessionId });
-        clientSocket2.emit('workout:join', { sessionId });
-
-        // Wait a tick for joins to settle, then emit set
-        setTimeout(() => {
-          clientSocket.emit('set:logged', {
-            sessionId,
-            exerciseId: 10,
-            exerciseName: 'Barbell Bench Press',
-            weightKg: 100,
-            reps: 8,
-            rpe: 8.0,
-            rir: 2,
-            painReported: false,
-          });
-        }, 50);
+    let joinedCount = 0;
+    const onJoined = () => {
+      joinedCount++;
+      if (joinedCount === 2) {
+        clientSocket.emit('set:logged', {
+          sessionId: testSessionId,
+          exerciseId: 10,
+          exerciseName: 'Barbell Bench Press',
+          weightKg: 100,
+          reps: 8,
+          rpe: 8.0,
+          rir: 2,
+          painReported: false,
+        });
       }
     };
 
-    clientSocket.on('connect', onConnect);
-    clientSocket2.on('connect', onConnect);
+    clientSocket.on('connect', () => clientSocket.emit('workout:join', { sessionId: testSessionId }));
+    clientSocket2.on('connect', () => clientSocket2.emit('workout:join', { sessionId: testSessionId }));
+    clientSocket.on('workout:joined', onJoined);
+    clientSocket2.on('workout:joined', onJoined);
 
-    // Client 2 should receive the broadcasted set
     clientSocket2.on('set:broadcast', (payload) => {
-      expect(payload.sessionId).toBe(sessionId);
+      expect(payload.sessionId).toBe(testSessionId);
       expect(payload.exerciseName).toBe('Barbell Bench Press');
       expect(payload.weightKg).toBe(100);
       expect(payload.reps).toBe(8);
@@ -140,8 +168,6 @@ describe('Real-time Live Workout Sync via WebSockets (BE-602)', () => {
   });
 
   it('should broadcast safety:alert when pain is reported mid-session', (done) => {
-    const sessionId = 'session-safety-789';
-
     clientSocket = ioClient(`http://localhost:${serverPort}`, {
       auth: { token: validToken },
     });
@@ -149,28 +175,25 @@ describe('Real-time Live Workout Sync via WebSockets (BE-602)', () => {
       auth: { token: validToken },
     });
 
-    let connectedCount = 0;
-    const onConnect = () => {
-      connectedCount++;
-      if (connectedCount === 2) {
-        clientSocket.emit('workout:join', { sessionId });
-        clientSocket2.emit('workout:join', { sessionId });
-
-        setTimeout(() => {
-          clientSocket.emit('set:logged', {
-            sessionId,
-            exerciseId: 15,
-            exerciseName: 'Overhead Press',
-            weightKg: 60,
-            reps: 6,
-            painReported: true, // PAIN FLAGGED!
-          });
-        }, 50);
+    let joinedCount = 0;
+    const onJoined = () => {
+      joinedCount++;
+      if (joinedCount === 2) {
+        clientSocket.emit('set:logged', {
+          sessionId: testSessionId,
+          exerciseId: 15,
+          exerciseName: 'Overhead Press',
+          weightKg: 60,
+          reps: 6,
+          painReported: true, // PAIN FLAGGED!
+        });
       }
     };
 
-    clientSocket.on('connect', onConnect);
-    clientSocket2.on('connect', onConnect);
+    clientSocket.on('connect', () => clientSocket.emit('workout:join', { sessionId: testSessionId }));
+    clientSocket2.on('connect', () => clientSocket2.emit('workout:join', { sessionId: testSessionId }));
+    clientSocket.on('workout:joined', onJoined);
+    clientSocket2.on('workout:joined', onJoined);
 
     clientSocket2.on('safety:alert', (alert) => {
       expect(alert.alertType).toBe('PAIN_REPORTED');
@@ -181,8 +204,6 @@ describe('Real-time Live Workout Sync via WebSockets (BE-602)', () => {
   });
 
   it('should broadcast synchronized rest timer start and cancel events', (done) => {
-    const sessionId = 'session-timer-999';
-
     clientSocket = ioClient(`http://localhost:${serverPort}`, {
       auth: { token: validToken },
     });
@@ -190,37 +211,34 @@ describe('Real-time Live Workout Sync via WebSockets (BE-602)', () => {
       auth: { token: validToken },
     });
 
-    let connectedCount = 0;
-    const onConnect = () => {
-      connectedCount++;
-      if (connectedCount === 2) {
-        clientSocket.emit('workout:join', { sessionId });
-        clientSocket2.emit('workout:join', { sessionId });
-
-        setTimeout(() => {
-          clientSocket.emit('rest_timer:start', {
-            sessionId,
-            durationSeconds: 90,
-            exerciseId: 12,
-          });
-        }, 50);
+    let joinedCount = 0;
+    const onJoined = () => {
+      joinedCount++;
+      if (joinedCount === 2) {
+        clientSocket.emit('rest_timer:start', {
+          sessionId: testSessionId,
+          durationSeconds: 90,
+          exerciseId: 12,
+        });
       }
     };
 
-    clientSocket.on('connect', onConnect);
-    clientSocket2.on('connect', onConnect);
+    clientSocket.on('connect', () => clientSocket.emit('workout:join', { sessionId: testSessionId }));
+    clientSocket2.on('connect', () => clientSocket2.emit('workout:join', { sessionId: testSessionId }));
+    clientSocket.on('workout:joined', onJoined);
+    clientSocket2.on('workout:joined', onJoined);
 
     clientSocket2.on('rest_timer:started', (timer) => {
-      expect(timer.sessionId).toBe(sessionId);
+      expect(timer.sessionId).toBe(testSessionId);
       expect(timer.durationSeconds).toBe(90);
       expect(timer.endsAt).toBeGreaterThan(timer.startedAt);
 
       // Now cancel timer
-      clientSocket.emit('rest_timer:cancel', { sessionId });
+      clientSocket.emit('rest_timer:cancel', { sessionId: testSessionId });
     });
 
     clientSocket2.on('rest_timer:cancelled', (data) => {
-      expect(data.sessionId).toBe(sessionId);
+      expect(data.sessionId).toBe(testSessionId);
       done();
     });
   });
