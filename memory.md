@@ -382,6 +382,17 @@ AI-powered personal fitness intelligence system. Backend built with Node.js/Expr
   - **L1–L4:** Configured Helmet HSTS/CSP, explicit DB pool limits, Redis password auth support, and `X-Request-ID` audit middleware.
 - **Verification:** **164/164 tests passing across all 15 test suites**.
 
+### Dockerization (Industry-Standard Container Setup)
+- **Status:** ✅ COMPLETED
+- **Files Created/Updated:**
+  - `Dockerfile` — Multi-stage (`base`, `deps`, `development`, `production`) on `node:22-alpine` with `dumb-init`, non-root `nodejs` user (UID 1001), `npm ci --omit=dev`, and native Node `HEALTHCHECK`.
+  - `.dockerignore` — Excludes `node_modules`, `.env*`, tests, docs, and git metadata from build context.
+  - `docker-compose.yml` — Orchestrates `postgres:16-alpine` (auto-running `db/schema.sql` & `db/seed_exercises.sql`), `redis:7-alpine` (password-protected + AOF persistence), and `api` (`read_only: true`, `no-new-privileges:true`, resource limits, log rotation, healthcheck dependencies).
+  - `docker-compose.dev.yml` — Development override with `nodemon` hot-reload and local DB/Redis port bindings.
+  - `.env.docker.example` & `.gitignore` — Template for Docker environment variables with `.env.*` gitignored.
+  - `src/server.js` — Added `SIGTERM`/`SIGINT` graceful shutdown for HTTP, Socket.io, BullMQ, Redis, and PostgreSQL pool.
+- **Verification:** `docker compose config --quiet` valid for both production and dev configs; `npm test` **164/164 tests passing**.
+
 ---
 
 ## Notes / Decisions

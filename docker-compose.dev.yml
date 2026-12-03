@@ -1,0 +1,22 @@
+# Development override for hot-reload and local DB/Redis access
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml --env-file .env.docker up --build
+
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    environment:
+      NODE_ENV: development
+    volumes:
+      - ./src:/usr/src/app/src:ro
+    read_only: false

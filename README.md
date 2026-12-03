@@ -194,6 +194,31 @@ npm start
 
 ---
 
+## 🐳 Docker Setup (Production & Development)
+
+The project includes a multi-stage `Dockerfile` (non-root Alpine user, `dumb-init`, built-in healthcheck, graceful shutdown) and `docker-compose.yml` orchestrating the API, PostgreSQL 16 (auto-initialized & seeded with 313 exercises), and Redis 7.
+
+### Production Stack
+```bash
+# 1. Create Docker env file and generate strong JWT secrets
+cp .env.docker.example .env.docker
+# Fill in JWT_SECRET, JWT_REFRESH_SECRET, POSTGRES_PASSWORD, and REDIS_PASSWORD
+
+# 2. Build and start all services
+docker compose --env-file .env.docker up -d --build
+
+# 3. Check container health
+docker compose ps
+curl http://localhost:3000/health
+```
+
+### Development Stack (Hot-Reload)
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml --env-file .env.docker up --build
+```
+
+---
+
 ## 🧪 Testing
 
 The test suite contains **160 tests across 15 test suites** validating every endpoint, calculation engine, edge case, and WebSocket event.

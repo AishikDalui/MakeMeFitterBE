@@ -1,0 +1,24 @@
+# Dependencies & Build Artifacts
+node_modules
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+coverage
+dist
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+!.env.docker.example
+
+# Git & OS
+.git
+.gitignore
+.DS_Store
+
+# Tests & Documentation
+tests
+jest.config.js
+*.md
+db/generate_exercises.py
